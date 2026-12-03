@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KnotPortal</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #f2f2f2;
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+  #hud { position: fixed; top: 12px; left: 12px; width: 250px; padding: 12px 14px;
+    background: rgba(12, 14, 22, 0.78); border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px; user-select: none; }
+  #hud h1 { font-size: 15px; margin: 0 0 8px; letter-spacing: 0.02em; }
+  #hud label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
+  #hud select { flex: 1; max-width: 150px; background: #1c2030; color: inherit;
+    border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 6px; padding: 3px 4px; font: inherit; }
+  #hud .check { justify-content: flex-start; }
+  #world { display: flex; align-items: center; gap: 8px; margin: 10px 0 6px; font-size: 14px; }
+  #worldSwatch { width: 22px; height: 22px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.6); flex: none; }
+  #worldList { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+  #worldList button { width: 20px; height: 20px; padding: 0; border-radius: 4px; cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.25); font: 10px system-ui, sans-serif; color: rgba(0, 0, 0, 0.75); }
+  #worldList button.current { outline: 2px solid #fff; outline-offset: 1px; }
+  #worldList button.unvisited { opacity: 0.45; }
+  #map { display: block; margin: 6px auto 2px; }
+  #stats, #speed, #help { color: #b9bcc8; font-size: 12px; }
+  #speed { margin-top: 4px; }
+  #help { margin-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.12); padding-top: 8px; }
+  #help kbd { background: #2a2f42; border-radius: 3px; padding: 0 4px; font: 11px ui-monospace, monospace; color: #e8e8f0; }
+  #notice { color: #ffcf7a; font-size: 12px; margin-top: 6px; min-height: 0; }
+  #vr { width: 100%; margin-top: 8px; padding: 6px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.3);
+    background: #2b4a8b; color: #fff; font: inherit; cursor: pointer; }
+  #vr[hidden] { display: none; }
+  #fatal { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    padding: 40px; text-align: center; font-size: 16px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud">
+  <h1>KnotPortal</h1>
+  <label>Knot <select id="knot"></select></label>
+  <label>Times around <select id="index"></select></label>
+  <div id="world"><span id="worldSwatch"></span><span id="worldLabel"></span></div>
+  <div id="worldList"></div>
+  <canvas id="map" width="220" height="220"></canvas>
+  <div id="stats"></div>
+  <div id="speed"></div>
+  <label>Cut surface tip <select id="apex"></select></label>
+  <label class="check"><input type="checkbox" id="cut"> Show the cut surface</label>
+  <label class="check"><input type="checkbox" id="changes" checked> Change world when crossing it</label>
+  <button id="vr" hidden>Enter VR</button>
+  <div id="notice"></div>
+  <div id="help">
+    Click the picture to look around with the mouse.<br>
+    <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Space</kbd>/<kbd>Shift</kbd> up/down,
+    <kbd>Q</kbd>/<kbd>E</kbd> turn.<br>
+    <kbd>T</kbd>/<kbd>R</kbd> next/previous knot, <kbd>N</kbd> times around,
+    <kbd>1</kbd>–<kbd>9</kbd> jump to a world, <kbd>B</kbd> back to start,
+    <kbd>C</kbd> cut surface, <kbd>P</kbd> world changes, <kbd>H</kbd> hide this panel.
+  </div>
+</div>
+<div id="fatal"></div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

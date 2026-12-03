@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KnotPortal logic tests</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; max-width: 980px; }
+  h1 { font-size: 20px; }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 3px 8px; border-bottom: 1px solid #ddd; vertical-align: top; }
+  .ok { color: #0a7a2f; }
+  .bad { color: #b3261e; font-weight: 600; }
+  .detail { color: #555; }
+</style>
+</head>
+<body>
+<h1>KnotPortal logic tests</h1>
+<p id="summary">Running…</p>
+<table id="rows"></table>
+<script type="module">
+  import { runAll } from './src/tests.js';
+  let out;
+  try {
+    out = runAll();
+  } catch (e) {
+    out = { total: 0, failed: 1, ms: 0, results: [{ name: 'exception', ok: false, detail: String(e && e.stack || e) }] };
+  }
+  window.__testResults = out;
+  document.getElementById('summary').textContent =
+    `${out.total - out.failed} of ${out.total} checks passed in ${out.ms} ms.`;
+  document.getElementById('summary').className = out.failed ? 'bad' : 'ok';
+  const rows = document.getElementById('rows');
+  for (const r of out.results) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'pass' : 'FAIL'}</td><td></td><td class="detail"></td>`;
+    tr.children[1].textContent = r.name;
+    tr.children[2].textContent = r.detail;
+    rows.appendChild(tr);
+  }
+</script>
+</body>
+</html>
