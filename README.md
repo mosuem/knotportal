@@ -68,11 +68,13 @@ is the room seen through a colour, and the first world is the room as it is.
 The phone is the head: move it through the knot to change the world, then look
 back through the knot.
 
+- Two fingers on the screen change the size of the knot: apart makes it
+  larger, together smaller. The `-` and `+` buttons do the same in steps. It
+  can be 20 cm to 3 m across. `&arsize=1` in the address starts at 1 m.
 - "Place here", or tapping the screen twice, puts the knot in front of the
   phone again and starts over in the first world.
 - "Next knot" switches to the next knot. Times around and the tip of the cut
   surface are taken from the panel, so set them before entering.
-- `&arsize=1` in the address makes the knot 1 m across.
 
 This needs WebXR with AR, which Safari on the iPhone does not offer. So far it
 only ran against a simulated phone, see "Not done" below.
@@ -188,7 +190,7 @@ are relative to the cut and to the starting position.
 
 ## Tests
 
-`test.html` runs 274 checks in the browser:
+`test.html` runs 275 checks in the browser:
 
 - coset enumeration on groups of known order;
 - the number of worlds for every knot and rule against known values
@@ -206,7 +208,7 @@ are relative to the cut and to the starting position.
 - the resolution control on made-up machines: fast, medium, very slow, a
   display capped at 30 frames per second, a 120 Hz display;
 - in AR, the knot is put in front of the phone, upright, facing it, at the
-  size asked for.
+  size asked for, and it grows and shrinks about its centre.
 
 In the page itself, `kp.compareGpuCpu()` (browser console) renders the world
 number of every pixel on the GPU and compares a grid of pixels with the same

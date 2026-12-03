@@ -9,7 +9,7 @@ import { ResolutionController } from './resolution.js';
 import { KNOTS, APEX_MODES, KNOT_CENTER } from './knots.js';
 import { worldTexture, WORLD_TEXELS, NUM_LANDMARKS } from './worlds.js';
 import { TILES_X, TILES_Y, NUM_TILES, SHADOW_BIT, setView, chunkTiles, landmarkTiles } from './tiles.js';
-import { placeKnot, knotRadius, levelDirection } from './ar.js';
+import { placeKnot, knotAt, knotRadius, levelDirection } from './ar.js';
 
 // Small deterministic random generator, so failures can be reproduced.
 function rng(seed) {
@@ -499,6 +499,7 @@ function testPlacement() {
   const rand = rng(99);
   let worst = 0; // largest error, in metres in the room
   let wrongSize = 0;
+  let worstResize = 0;
   for (let i = 0; i < 200; i++) {
     const head = [(rand() * 2 - 1) * 3, 0.5 + rand() * 1.5, (rand() * 2 - 1) * 3];
     const angle = rand() * 2 * Math.PI;
@@ -523,9 +524,21 @@ function testPlacement() {
     // And back again.
     const p = [rand() * 4 - 2, rand() * 4, rand() * 4 - 2];
     worst = Math.max(worst, v3.dist(m4.transformPoint(toModel, m4.transformPoint(toRoom, p)), p) * scale);
+
+    // Another size: the centre stays where it is, and seen from the model
+    // the phone moves straight towards the centre or away from it, by the
+    // ratio of the sizes.
+    const factor = 0.4 + 2 * rand();
+    const resized = knotAt(c, ahead, center, radius, size * factor);
+    worstResize = Math.max(worstResize, v3.dist(m4.transformPoint(resized.toRoom, center), c));
+    const before = v3.sub(m4.transformPoint(toModel, head), center);
+    const after = v3.sub(m4.transformPoint(resized.toModel, head), center);
+    worstResize = Math.max(worstResize, v3.dist(after, v3.scale(before, 1 / factor)) * resized.scale);
   }
   check('augmented reality: the knot is put in front of the phone, upright, facing it, at the size asked for',
     wrongSize === 0 && worst < 1e-4, `largest error ${worst.toExponential(1)} m in 200 placements`);
+  check('augmented reality: the knot grows and shrinks about its centre', worstResize < 1e-4,
+    `largest error ${worstResize.toExponential(1)} m in 200 changes of size`);
 
   // Whether the phone is held upright or flat, looking down or up, "ahead"
   // is the level direction the person holding it faces.

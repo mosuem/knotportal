@@ -7,7 +7,7 @@ import { Renderer } from './renderer.js';
 import { ResolutionController } from './resolution.js';
 import { m4, v3 } from './math.js';
 import { worldCss, worldName, arcCss } from './worlds.js';
-import { placeKnot, knotRadius, levelDirection } from './ar.js';
+import { placeKnot, knotAt, knotRadius, levelDirection } from './ar.js';
 
 const params = new URLSearchParams(location.search);
 const $ = (id) => document.getElementById(id);
@@ -55,11 +55,14 @@ const LIST_MAX_WORLDS = 60;
 // In VR the floor-level origin of the tracked space is put this far in front of
 // the knot, so that the knot is within a few steps, as in the original.
 const XR_ORIGIN = [0, 0, 1.6];
-// In augmented reality the knot floats in the room, this many metres across
-// ("arsize=" in the address changes it), with its centre this far in front of
-// the phone. Only the phone has to fit through it.
-const AR_SIZE = Math.min(3, Math.max(0.2, parseFloat(params.get('arsize') || '0.6') || 0.6));
-const AR_DISTANCE = Math.max(0.6, 1.5 * AR_SIZE);
+// In augmented reality the knot floats in the room. At first it is this many
+// metres across ("arsize=" in the address changes that); two fingers on the
+// screen, or the buttons, make it larger or smaller. Only the phone has to
+// fit through it.
+const AR_MIN_SIZE = 0.2;
+const AR_MAX_SIZE = 3;
+const AR_SIZE_STEP = 1.25; // one press of a size button
+let arSize = Math.min(AR_MAX_SIZE, Math.max(AR_MIN_SIZE, parseFloat(params.get('arsize') || '0.6') || 0.6));
 const AR_NEAR = 0.02;
 const AR_FAR = 100;
 const DOUBLE_TAP_MS = 450;
@@ -440,6 +443,13 @@ async function toggleVR() {
   }
 }
 
+// Sets how large the knot is in the room, across, in metres.
+function setArSize(size) {
+  arSize = Math.min(AR_MAX_SIZE, Math.max(AR_MIN_SIZE, size));
+  $('arSizeLabel').textContent = arSize < 0.995 ? `${Math.round(arSize * 100)} cm` : `${arSize.toFixed(1)} m`;
+  if (state.xr && state.xr.ar) state.xr.resize = true;
+}
+
 // Augmented reality on a phone: the camera picture shows the room, the knot
 // floats in it, and a world is the room seen through a colour. The phone is
 // the head: moving it through the knot changes the world.
@@ -463,16 +473,26 @@ async function toggleAR() {
     session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl), depthNear: AR_NEAR, depthFar: AR_FAR });
     // "local": level, with its origin near where the phone is now.
     const refSpace = await session.requestReferenceSpace('local');
-    state.xr = { session, refSpace, ar: true, place: true, toRoom: null, toModel: null, lastTap: -Infinity };
+    state.xr = {
+      session, refSpace, ar: true,
+      place: true, // put the knot in front of the phone in the next frame
+      resize: false, // its size has changed
+      middle: null, ahead: null, toRoom: null, toModel: null, // where the knot is, see ar.js
+      lastTap: -Infinity,
+    };
     $('ar').textContent = 'Leave AR';
     $('arHint').style.display = '';
+    setArSize(arSize);
     session.addEventListener('end', xrEnded);
     // Tapping the screen twice puts the knot in front of the phone again.
+    // The two fingers of a pinch are not a double tap.
     session.addEventListener('select', () => {
       const xr = state.xr;
       if (!xr) return;
       const now = performance.now();
-      if (now - xr.lastTap < DOUBLE_TAP_MS) {
+      if (pinch.active || now - pinch.ended < PINCH_QUIET_MS) {
+        xr.lastTap = -Infinity;
+      } else if (now - xr.lastTap < DOUBLE_TAP_MS) {
         xr.place = true;
         xr.lastTap = -Infinity;
       } else {
@@ -486,7 +506,42 @@ async function toggleAR() {
   }
 }
 
+// Two fingers on the screen in augmented reality: moving them apart makes the
+// knot larger, moving them together makes it smaller.
+const PINCH_QUIET_MS = 600;
+const pinch = { active: false, ended: -Infinity, startDistance: 1, startSize: 1 };
+
+function initPinch() {
+  const overlay = $('arOverlay');
+  const spread = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+    e.touches[0].clientY - e.touches[1].clientY);
+  overlay.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      pinch.active = true;
+      pinch.startDistance = Math.max(10, spread(e));
+      pinch.startSize = arSize;
+    }
+  }, { passive: true });
+  overlay.addEventListener('touchmove', (e) => {
+    if (!pinch.active || e.touches.length !== 2) return;
+    e.preventDefault();
+    setArSize((pinch.startSize * spread(e)) / pinch.startDistance);
+  }, { passive: false });
+  const end = (e) => {
+    if (pinch.active && e.touches.length < 2) {
+      pinch.active = false;
+      pinch.ended = performance.now();
+    }
+  };
+  overlay.addEventListener('touchend', end);
+  overlay.addEventListener('touchcancel', end);
+}
+
 function initXR() {
+  initPinch();
+  $('arSmaller').addEventListener('click', () => setArSize(arSize / AR_SIZE_STEP));
+  $('arLarger').addEventListener('click', () => setArSize(arSize * AR_SIZE_STEP));
+  setArSize(arSize);
   $('vr').addEventListener('click', toggleVR);
   $('ar').addEventListener('click', toggleAR);
   xrSupported('immersive-vr').then((ok) => { $('vr').hidden = !ok; });
@@ -516,16 +571,28 @@ function arFrame(time, xrFrameData) {
   const inRoom = [hp.x, hp.y, hp.z];
   if (xr.place) {
     // Put the knot in front of the phone. The visit starts here, in the first world.
-    const placed = placeKnot(inRoom, levelDirection(pose.transform.matrix), KNOT_CENTER,
-      knotRadius(state.scene.fine, KNOT_CENTER), AR_SIZE, AR_DISTANCE);
+    xr.ahead = levelDirection(pose.transform.matrix);
+    const placed = placeKnot(inRoom, xr.ahead, KNOT_CENTER, knotRadius(state.scene.fine, KNOT_CENTER),
+      arSize, Math.max(0.6, 1.5 * arSize));
+    xr.middle = placed.middle;
     xr.toRoom = placed.toRoom;
     xr.toModel = placed.toModel;
     xr.place = false;
+    xr.resize = false;
     state.pos = m4.transformPoint(xr.toModel, inRoom);
     state.world = 0;
     state.visited = new Set([0]);
     updateHud();
   } else {
+    if (xr.resize) {
+      // The knot grows or shrinks about its centre. Seen from the knot, the
+      // phone moves straight towards the centre or away from it, and may
+      // pass through the cut surface on the way; moveTo below sees to that.
+      const placed = knotAt(xr.middle, xr.ahead, KNOT_CENTER, knotRadius(state.scene.fine, KNOT_CENTER), arSize);
+      xr.toRoom = placed.toRoom;
+      xr.toModel = placed.toModel;
+      xr.resize = false;
+    }
     const before = state.world;
     moveTo(m4.transformPoint(xr.toModel, inRoom));
     if (state.world !== before) $('arHint').style.display = 'none';
