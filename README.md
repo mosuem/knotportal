@@ -5,8 +5,11 @@ Try it: <https://mosuem.github.io/knotportal/>
 A re-implementation of [KnotPortal](https://imaginary.org/program/knotportal)
 (Moritz L. Sümmermann, *Knotted Portals in Virtual Reality*,
 [arXiv:2001.02927](https://arxiv.org/abs/2001.02927)). The original Unity
-project is on the `master` branch of <https://github.com/mosuem/knotportal>;
-the `gh-pages` branch holds this browser version.
+project is still in the history of this repository, see
+[3b511ac](https://github.com/mosuem/knotportal/tree/3b511ac41459d50952c2c945f9fa946b94990a77).
+
+The site is served from the `gh-pages` branch, which holds the same files as
+`master`.
 
 A knot hangs in the room. It is a portal: through each of its openings you see
 another world, and you can walk through. Going around a strand of the knot
