@@ -60,7 +60,7 @@ export function arcCss(arc) {
 // world. They are worked out here once and handed to the shader as a texture,
 // one row per world.
 
-const NUM_LANDMARKS = 7;
+export const NUM_LANDMARKS = 7;
 export const WORLD_TEXELS = 2 + 2 * NUM_LANDMARKS;
 
 function hashu(x) {
