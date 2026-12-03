@@ -54,10 +54,11 @@ export class Renderer {
     this.gl = gl;
     this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.counting = defines.includes('COUNT_WORK');
+    this.tinting = defines.includes('AR_TINT'); // augmented reality: no scenery
     this.sceneProgram = link(gl, FULLSCREEN_VS, sceneFragmentShader(defines), [
       'uVerts', 'uTrans', 'uWorld', 'uTiles', 'uWorldTiles', 'uTilesForAll', 'uChunkSphere', 'uChunkSize',
       'uCutClear', 'uApex', 'uEye', 'uEyeWorld', 'uInvViewProj', 'uViewProj', 'uViewport',
-      'uCenter', 'uPixelAngle', 'uShowCut', 'uDebug', 'uCounter',
+      'uCenter', 'uPixelAngle', 'uShowCut', 'uDebug', 'uCounter', 'uTint',
     ]);
     this.tubeProgram = link(gl, TUBE_VS, TUBE_FS, ['uViewProj', 'uEye']);
     this.emptyVao = gl.createVertexArray();
@@ -131,6 +132,7 @@ export class Renderer {
     setView(viewProj, viewport);
     tiles.fill(0);
     chunkTiles(this.cut, this.scene.apex, tiles, 4);
+    if (this.tinting) return; // no landmarks to look for
     worldTiles.fill(0);
     let eyeRow = 0;
     if (this.tilesForAll) {
@@ -146,7 +148,8 @@ export class Renderer {
   //   viewport: [x, y, width, height] in pixels
   //   view, proj: 4x4 matrices; eye: position of the eye; eyeWorld: its world
   //   counter: with the COUNT_WORK variant, which count to draw
-  draw({ viewport, view, proj, eye, eyeWorld, showCut = false, debug = false, counter = 0 }) {
+  //   tint: with the AR_TINT variant, how strongly a world colours the camera picture
+  draw({ viewport, view, proj, eye, eyeWorld, showCut = false, debug = false, counter = 0, tint = 0.45 }) {
     const gl = this.gl;
     const scene = this.scene;
     if (!scene) return;
@@ -170,7 +173,7 @@ export class Renderer {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TILES_X, TILES_Y, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.tileData);
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D, this.textures.worldTiles);
-    if (this.tilesForAll) {
+    if (this.tilesForAll && !this.tinting) {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NUM_TILES, this.worldTileRows, gl.RED_INTEGER, gl.UNSIGNED_SHORT,
         this.worldTileData);
     }
@@ -190,6 +193,7 @@ export class Renderer {
     gl.uniform1i(sp.uniforms.uShowCut, showCut ? 1 : 0);
     gl.uniform1i(sp.uniforms.uDebug, debug ? 1 : 0);
     if (this.counting) gl.uniform1i(sp.uniforms.uCounter, counter);
+    if (this.tinting) gl.uniform1f(sp.uniforms.uTint, tint);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.ALWAYS);
     gl.depthMask(true);

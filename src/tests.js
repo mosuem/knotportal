@@ -9,6 +9,7 @@ import { ResolutionController } from './resolution.js';
 import { KNOTS, APEX_MODES, KNOT_CENTER } from './knots.js';
 import { worldTexture, WORLD_TEXELS, NUM_LANDMARKS } from './worlds.js';
 import { TILES_X, TILES_Y, NUM_TILES, SHADOW_BIT, setView, chunkTiles, landmarkTiles } from './tiles.js';
+import { placeKnot, knotRadius, levelDirection } from './ar.js';
 
 // Small deterministic random generator, so failures can be reproduced.
 function rng(seed) {
@@ -492,6 +493,55 @@ function testResolutionControl() {
   check('resolution: pauses are ignored', c.level === 0, `level ${c.level}`);
 }
 
+// ------------------------------------------------- augmented reality
+
+function testPlacement() {
+  const rand = rng(99);
+  let worst = 0; // largest error, in metres in the room
+  let wrongSize = 0;
+  for (let i = 0; i < 200; i++) {
+    const head = [(rand() * 2 - 1) * 3, 0.5 + rand() * 1.5, (rand() * 2 - 1) * 3];
+    const angle = rand() * 2 * Math.PI;
+    const ahead = [Math.cos(angle), 0, Math.sin(angle)];
+    const center = [rand() - 0.5, 2.1, rand() - 0.5];
+    const radius = 0.8 + rand();
+    const size = 0.3 + rand();
+    const distance = 0.6 + rand();
+    const { toRoom, toModel, scale } = placeKnot(head, ahead, center, radius, size, distance);
+    if (Math.abs(scale * 2 * radius - size) > 1e-9) wrongSize++;
+    // The centre lands in front of the phone, at the phone's height.
+    const c = m4.transformPoint(toRoom, center);
+    worst = Math.max(worst, v3.dist(c, [head[0] + ahead[0] * distance, head[1], head[2] + ahead[2] * distance]));
+    // The knot's front (+z in the model) faces the phone, up stays up, and
+    // nothing is mirrored.
+    const front = v3.sub(m4.transformPoint(toRoom, v3.add(center, [0, 0, 1])), c);
+    const up = v3.sub(m4.transformPoint(toRoom, v3.add(center, [0, 1, 0])), c);
+    const side = v3.sub(m4.transformPoint(toRoom, v3.add(center, [1, 0, 0])), c);
+    worst = Math.max(worst, v3.dist(front, v3.scale(ahead, -scale)));
+    worst = Math.max(worst, v3.dist(up, [0, scale, 0]));
+    worst = Math.max(worst, v3.dist(side, v3.scale(v3.cross(up, front), 1 / scale)));
+    // And back again.
+    const p = [rand() * 4 - 2, rand() * 4, rand() * 4 - 2];
+    worst = Math.max(worst, v3.dist(m4.transformPoint(toModel, m4.transformPoint(toRoom, p)), p) * scale);
+  }
+  check('augmented reality: the knot is put in front of the phone, upright, facing it, at the size asked for',
+    wrongSize === 0 && worst < 1e-4, `largest error ${worst.toExponential(1)} m in 200 placements`);
+
+  // Whether the phone is held upright or flat, looking down or up, "ahead"
+  // is the level direction the person holding it faces.
+  let off = 0;
+  for (let i = 0; i < 200; i++) {
+    const yaw = rand() * 2 * Math.PI;
+    const pitch = (rand() * 2 - 1) * 1.5;
+    const pose = m4.invert(m4.viewFromYawPitch([rand(), rand(), rand()], yaw, pitch));
+    const d = levelDirection(pose);
+    off = Math.max(off, v3.dist(d, [-Math.sin(yaw), 0, -Math.cos(yaw)]));
+  }
+  const r = knotRadius([[[0, 2, 3], [0, 2, 0]], [[0, 6, 0]]], [0, 2, 0]);
+  check('augmented reality: the direction ahead of the phone, and the size of the knot', off < 1e-4 && r === 4,
+    `largest error ${off.toExponential(1)}; radius ${r}`);
+}
+
 export function runAll() {
   const t0 = performance.now();
   testCosetEnumeration();
@@ -503,6 +553,7 @@ export function runAll() {
     for (const [id, index] of EXPECTED_INFINITE) testInfinite(id, index, apexMode);
   }
   testResolutionControl();
+  testPlacement();
   const failed = results.filter((r) => !r.ok);
   return {
     total: results.length,

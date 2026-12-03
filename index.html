@@ -29,9 +29,19 @@
   #help { margin-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.12); padding-top: 8px; }
   #help kbd { background: #2a2f42; border-radius: 3px; padding: 0 4px; font: 11px ui-monospace, monospace; color: #e8e8f0; }
   #notice { color: #ffcf7a; font-size: 12px; margin-top: 6px; min-height: 0; }
-  #vr { width: 100%; margin-top: 8px; padding: 6px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.3);
+  #vr, #ar { width: 100%; margin-top: 8px; padding: 6px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.3);
     background: #2b4a8b; color: #fff; font: inherit; cursor: pointer; }
-  #vr[hidden] { display: none; }
+  #vr[hidden], #ar[hidden] { display: none; }
+  /* Shown on top of the camera picture in augmented reality. */
+  #arOverlay { display: none; position: fixed; inset: 0; background: transparent; pointer-events: none; }
+  #arBar { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 12px 18px; pointer-events: auto;
+    background: rgba(12, 14, 22, 0.7); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+  #arSwatch { width: 20px; height: 20px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.6); flex: none; }
+  #arWorld { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; }
+  #arBar button { flex: 1; padding: 9px 6px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.3);
+    background: #2b4a8b; color: #fff; font: inherit; }
+  #arHint { position: absolute; left: 12px; right: 12px; top: 14px; padding: 8px 10px; border-radius: 8px;
+    background: rgba(12, 14, 22, 0.7); font-size: 14px; }
   #fatal { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
     padding: 40px; text-align: center; font-size: 16px; white-space: pre-wrap; }
 </style>
@@ -51,6 +61,7 @@
   <label class="check"><input type="checkbox" id="cut"> Show the cut surface</label>
   <label class="check"><input type="checkbox" id="changes" checked> Change world when crossing it</label>
   <button id="vr" hidden>Enter VR</button>
+  <button id="ar" hidden>Enter AR</button>
   <div id="notice"></div>
   <div id="help">
     Click the picture to look around with the mouse.<br>
@@ -59,6 +70,15 @@
     <kbd>T</kbd>/<kbd>R</kbd> next/previous knot, <kbd>N</kbd> times around,
     <kbd>1</kbd> to <kbd>9</kbd> jump to a world, <kbd>B</kbd> back to start,
     <kbd>C</kbd> cut surface, <kbd>P</kbd> world changes, <kbd>H</kbd> hide this panel.
+  </div>
+</div>
+<div id="arOverlay">
+  <div id="arHint">The knot floats in front of you. Move the phone through it, and look back through it.</div>
+  <div id="arBar">
+    <div id="arWorld"><span id="arSwatch"></span><span id="arLabel"></span></div>
+    <button id="arPlace">Place here</button>
+    <button id="arNext">Next knot</button>
+    <button id="arLeave">Leave</button>
   </div>
 </div>
 <div id="fatal"></div>
