@@ -1,12 +1,13 @@
 // KnotPortal for the browser: application wiring, input, the on-screen panel
-// and the WebXR session.
+// and the WebXR sessions (virtual reality, and augmented reality on a phone).
 
-import { KNOTS, APEX_MODES } from './knots.js';
+import { KNOTS, APEX_MODES, KNOT_CENTER } from './knots.js';
 import { buildScene, worldAfterMove, applyHits, MAX_WORLDS } from './scene.js';
 import { Renderer } from './renderer.js';
 import { ResolutionController } from './resolution.js';
 import { m4, v3 } from './math.js';
 import { worldCss, worldName, arcCss } from './worlds.js';
+import { placeKnot, knotAt, knotRadius, levelDirection } from './ar.js';
 
 const params = new URLSearchParams(location.search);
 const $ = (id) => document.getElementById(id);
@@ -31,6 +32,7 @@ try {
 } catch (e) {
   fatal(String(e.message || e));
 }
+let arRenderer = null; // made when augmented reality is first entered
 
 // What draws the picture. A browser without access to a graphics card falls
 // back to drawing in software, which is far slower; the panel says so.
@@ -53,6 +55,17 @@ const LIST_MAX_WORLDS = 60;
 // In VR the floor-level origin of the tracked space is put this far in front of
 // the knot, so that the knot is within a few steps, as in the original.
 const XR_ORIGIN = [0, 0, 1.6];
+// In augmented reality the knot floats in the room. At first it is this many
+// metres across ("arsize=" in the address changes that); two fingers on the
+// screen, or the buttons, make it larger or smaller. Only the phone has to
+// fit through it.
+const AR_MIN_SIZE = 0.2;
+const AR_MAX_SIZE = 3;
+const AR_SIZE_STEP = 1.25; // one press of a size button
+let arSize = Math.min(AR_MAX_SIZE, Math.max(AR_MIN_SIZE, parseFloat(params.get('arsize') || '0.6') || 0.6));
+const AR_NEAR = 0.02;
+const AR_FAR = 100;
+const DOUBLE_TAP_MS = 450;
 // Upper limit for the number of canvas pixels per CSS pixel. The picture is
 // computed per pixel, so very dense displays would cost a lot for little gain.
 const MAX_PIXEL_RATIO = 1.5;
@@ -106,6 +119,8 @@ function loadScene(knotIndex, index, apexMode = state.apexMode) {
   state.index = index;
   state.apexMode = apexMode;
   renderer.setScene(scene);
+  if (arRenderer) arRenderer.setScene(scene);
+  if (state.xr && state.xr.ar) state.xr.place = true; // put the new knot in front of the phone
   resetPose();
   setNotice('');
   resolution.settle();
@@ -218,6 +233,10 @@ function updateHud() {
   $('worldSwatch').style.background = worldCss(state.world);
   $('worldLabel').textContent =
     `World ${state.world + 1} of ${scene.numWorlds} (${worldName(state.world)})`;
+  $('arSwatch').style.background = worldCss(state.world);
+  $('arLabel').textContent = state.world === 0
+    ? `World 1 of ${scene.numWorlds}: the room as it is`
+    : `World ${state.world + 1} of ${scene.numWorlds}: ${worldName(state.world)}`;
   const cone = scene.cone;
   $('stats').textContent =
     `${scene.numWorlds} worlds, ${state.visited.size} visited. ` +
@@ -384,42 +403,217 @@ function frame(now) {
 // the room walks through the knot. Each eye gets its own world, found from
 // the head's world and the short path from the head to that eye.
 
-async function initXR() {
-  if (!navigator.xr || !navigator.xr.isSessionSupported) return;
-  let supported = false;
+async function xrSupported(mode) {
+  if (!navigator.xr || !navigator.xr.isSessionSupported) return false;
   try {
-    supported = await navigator.xr.isSessionSupported('immersive-vr');
+    return await navigator.xr.isSessionSupported(mode);
   } catch (e) {
-    supported = false;
+    return false;
   }
-  if (!supported) return;
-  const button = $('vr');
-  button.hidden = false;
-  button.addEventListener('click', async () => {
-    if (state.xr) {
-      state.xr.session.end();
-      return;
+}
+
+// Back to the picture on the page when a session ends.
+function xrEnded() {
+  state.xr = null;
+  $('vr').textContent = 'Enter VR';
+  $('ar').textContent = 'Enter AR';
+  $('arOverlay').style.display = 'none';
+  resetPose();
+  updateHud();
+  lastTime = performance.now();
+  requestAnimationFrame(frame);
+}
+
+async function toggleVR() {
+  if (state.xr) {
+    state.xr.session.end();
+    return;
+  }
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] });
+    await gl.makeXRCompatible();
+    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl), depthNear: NEAR, depthFar: FAR });
+    const refSpace = await session.requestReferenceSpace('local-floor');
+    state.xr = { session, refSpace, started: false };
+    $('vr').textContent = 'Leave VR';
+    session.addEventListener('end', xrEnded);
+    session.requestAnimationFrame(xrFrame);
+  } catch (e) {
+    setNotice(`Could not start VR: ${e.message || e}`);
+  }
+}
+
+// Sets how large the knot is in the room, across, in metres.
+function setArSize(size) {
+  arSize = Math.min(AR_MAX_SIZE, Math.max(AR_MIN_SIZE, size));
+  $('arSizeLabel').textContent = arSize < 0.995 ? `${Math.round(arSize * 100)} cm` : `${arSize.toFixed(1)} m`;
+  if (state.xr && state.xr.ar) state.xr.resize = true;
+}
+
+// Augmented reality on a phone: the camera picture shows the room, the knot
+// floats in it, and a world is the room seen through a colour. The phone is
+// the head: moving it through the knot changes the world.
+async function toggleAR() {
+  if (state.xr) {
+    state.xr.session.end();
+    return;
+  }
+  const overlay = $('arOverlay');
+  try {
+    if (!arRenderer) arRenderer = new Renderer(gl, ['AR_TINT']);
+    arRenderer.setScene(state.scene);
+    // The overlay (the name of the world and a few buttons) is shown on top
+    // of the camera picture where the browser allows that.
+    overlay.style.display = 'block';
+    const session = await navigator.xr.requestSession('immersive-ar', {
+      optionalFeatures: ['dom-overlay'],
+      domOverlay: { root: overlay },
+    });
+    await gl.makeXRCompatible();
+    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl), depthNear: AR_NEAR, depthFar: AR_FAR });
+    // "local": level, with its origin near where the phone is now.
+    const refSpace = await session.requestReferenceSpace('local');
+    state.xr = {
+      session, refSpace, ar: true,
+      place: true, // put the knot in front of the phone in the next frame
+      resize: false, // its size has changed
+      middle: null, ahead: null, toRoom: null, toModel: null, // where the knot is, see ar.js
+      lastTap: -Infinity,
+    };
+    $('ar').textContent = 'Leave AR';
+    $('arHint').style.display = '';
+    setArSize(arSize);
+    session.addEventListener('end', xrEnded);
+    // Tapping the screen twice puts the knot in front of the phone again.
+    // The two fingers of a pinch are not a double tap.
+    session.addEventListener('select', () => {
+      const xr = state.xr;
+      if (!xr) return;
+      const now = performance.now();
+      if (pinch.active || now - pinch.ended < PINCH_QUIET_MS) {
+        xr.lastTap = -Infinity;
+      } else if (now - xr.lastTap < DOUBLE_TAP_MS) {
+        xr.place = true;
+        xr.lastTap = -Infinity;
+      } else {
+        xr.lastTap = now;
+      }
+    });
+    session.requestAnimationFrame(arFrame);
+  } catch (e) {
+    overlay.style.display = 'none';
+    setNotice(`Could not start AR: ${e.message || e}`);
+  }
+}
+
+// Two fingers on the screen in augmented reality: moving them apart makes the
+// knot larger, moving them together makes it smaller.
+const PINCH_QUIET_MS = 600;
+const pinch = { active: false, ended: -Infinity, startDistance: 1, startSize: 1 };
+
+function initPinch() {
+  const overlay = $('arOverlay');
+  const spread = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+    e.touches[0].clientY - e.touches[1].clientY);
+  overlay.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      pinch.active = true;
+      pinch.startDistance = Math.max(10, spread(e));
+      pinch.startSize = arSize;
     }
-    try {
-      const session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] });
-      await gl.makeXRCompatible();
-      session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl), depthNear: NEAR, depthFar: FAR });
-      const refSpace = await session.requestReferenceSpace('local-floor');
-      state.xr = { session, refSpace, started: false };
-      button.textContent = 'Leave VR';
-      session.addEventListener('end', () => {
-        state.xr = null;
-        button.textContent = 'Enter VR';
-        resetPose();
-        updateHud();
-        lastTime = performance.now();
-        requestAnimationFrame(frame);
-      });
-      session.requestAnimationFrame(xrFrame);
-    } catch (e) {
-      setNotice(`Could not start VR: ${e.message || e}`);
+  }, { passive: true });
+  overlay.addEventListener('touchmove', (e) => {
+    if (!pinch.active || e.touches.length !== 2) return;
+    e.preventDefault();
+    setArSize((pinch.startSize * spread(e)) / pinch.startDistance);
+  }, { passive: false });
+  const end = (e) => {
+    if (pinch.active && e.touches.length < 2) {
+      pinch.active = false;
+      pinch.ended = performance.now();
     }
+  };
+  overlay.addEventListener('touchend', end);
+  overlay.addEventListener('touchcancel', end);
+}
+
+function initXR() {
+  initPinch();
+  $('arSmaller').addEventListener('click', () => setArSize(arSize / AR_SIZE_STEP));
+  $('arLarger').addEventListener('click', () => setArSize(arSize * AR_SIZE_STEP));
+  setArSize(arSize);
+  $('vr').addEventListener('click', toggleVR);
+  $('ar').addEventListener('click', toggleAR);
+  xrSupported('immersive-vr').then((ok) => { $('vr').hidden = !ok; });
+  xrSupported('immersive-ar').then((ok) => { $('ar').hidden = !ok; });
+
+  // Buttons on top of the camera picture. A tap on them is not a tap on the scene.
+  $('arBar').addEventListener('beforexrselect', (e) => e.preventDefault());
+  $('arPlace').addEventListener('click', () => {
+    if (state.xr && state.xr.ar) state.xr.place = true;
   });
+  $('arNext').addEventListener('click', () => {
+    loadKnotOrFallBack((state.knotIndex + 1) % KNOTS.length, state.index);
+  });
+  $('arLeave').addEventListener('click', () => {
+    if (state.xr) state.xr.session.end();
+  });
+}
+
+function arFrame(time, xrFrameData) {
+  const xr = state.xr;
+  if (!xr) return;
+  xr.session.requestAnimationFrame(arFrame);
+  const pose = xrFrameData.getViewerPose(xr.refSpace);
+  if (!pose) return; // the phone does not know yet where it is
+  const layer = xr.session.renderState.baseLayer;
+  const hp = pose.transform.position;
+  const inRoom = [hp.x, hp.y, hp.z];
+  if (xr.place) {
+    // Put the knot in front of the phone. The visit starts here, in the first world.
+    xr.ahead = levelDirection(pose.transform.matrix);
+    const placed = placeKnot(inRoom, xr.ahead, KNOT_CENTER, knotRadius(state.scene.fine, KNOT_CENTER),
+      arSize, Math.max(0.6, 1.5 * arSize));
+    xr.middle = placed.middle;
+    xr.toRoom = placed.toRoom;
+    xr.toModel = placed.toModel;
+    xr.place = false;
+    xr.resize = false;
+    state.pos = m4.transformPoint(xr.toModel, inRoom);
+    state.world = 0;
+    state.visited = new Set([0]);
+    updateHud();
+  } else {
+    if (xr.resize) {
+      // The knot grows or shrinks about its centre. Seen from the knot, the
+      // phone moves straight towards the centre or away from it, and may
+      // pass through the cut surface on the way; moveTo below sees to that.
+      const placed = knotAt(xr.middle, xr.ahead, KNOT_CENTER, knotRadius(state.scene.fine, KNOT_CENTER), arSize);
+      xr.toRoom = placed.toRoom;
+      xr.toModel = placed.toModel;
+      xr.resize = false;
+    }
+    const before = state.world;
+    moveTo(m4.transformPoint(xr.toModel, inRoom));
+    if (state.world !== before) $('arHint').style.display = 'none';
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+  gl.depthMask(true);
+  gl.clearColor(0, 0, 0, 0); // nothing drawn: the camera picture shows
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  for (const view of pose.views) {
+    const vp = layer.getViewport(view);
+    const ep = view.transform.position;
+    const eye = m4.transformPoint(xr.toModel, [ep.x, ep.y, ep.z]);
+    arRenderer.draw({
+      viewport: [vp.x, vp.y, vp.width, vp.height],
+      view: m4.multiply(view.transform.inverse.matrix, xr.toRoom),
+      proj: view.projectionMatrix,
+      eye,
+      eyeWorld: worldAfterMove(state.scene, state.world, state.pos, eye),
+      showCut: state.showCut,
+    });
+  }
 }
 
 function xrFrame(time, xrFrameData) {

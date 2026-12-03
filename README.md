@@ -60,6 +60,25 @@ face connects.
 With a VR headset and a browser that supports WebXR, an "Enter VR" button
 appears. See "Not done" below.
 
+## On a phone, in the room
+
+On an Android phone with Chrome, an "Enter AR" button appears. The camera
+picture shows the room, and the knot floats in it, about 60 cm across. A world
+is the room seen through a colour, and the first world is the room as it is.
+The phone is the head: move it through the knot to change the world, then look
+back through the knot.
+
+- Two fingers on the screen change the size of the knot: apart makes it
+  larger, together smaller. The `-` and `+` buttons do the same in steps. It
+  can be 20 cm to 3 m across. `&arsize=1` in the address starts at 1 m.
+- "Place here", or tapping the screen twice, puts the knot in front of the
+  phone again and starts over in the first world.
+- "Next knot" switches to the next knot. Times around and the tip of the cut
+  surface are taken from the panel, so set them before entering.
+
+This needs WebXR with AR, which Safari on the iPhone does not offer. So far it
+only ran against a simulated phone, see "Not done" below.
+
 ## What is the same as the original
 
 - The knots, their sizes and their position: unknot, twisted unknot, trefoil
@@ -171,7 +190,7 @@ are relative to the cut and to the starting position.
 
 ## Tests
 
-`test.html` runs 272 checks in the browser:
+`test.html` runs 275 checks in the browser:
 
 - coset enumeration on groups of known order;
 - the number of worlds for every knot and rule against known values
@@ -187,7 +206,9 @@ are relative to the cut and to the starting position.
   nothing: no place where a ray meets the cut surface, no landmark, no shadow
   (the shader's steps, repeated in JavaScript for made-up views);
 - the resolution control on made-up machines: fast, medium, very slow, a
-  display capped at 30 frames per second, a 120 Hz display.
+  display capped at 30 frames per second, a 120 Hz display;
+- in AR, the knot is put in front of the phone, upright, facing it, at the
+  size asked for, and it grows and shrinks about its centre.
 
 In the page itself, `kp.compareGpuCpu()` (browser console) renders the world
 number of every pixel on the GPU and compares a grid of pixels with the same
@@ -195,29 +216,38 @@ computation in JavaScript.
 
 ## Not done
 
-- **VR is untested.** The WebXR code path is written (room-scale, one world per
+- VR is untested. The WebXR code path is written (room-scale, one world per
   eye) but has not been run on a headset.
-- **Speed on real graphics hardware is unmeasured.** Development used a
-  software renderer only. There, at 1280 x 720, a frame of the trefoil takes
-  about 32 ms seen from in front and about 61 ms from inside the knot.
-  `bench.html` gives the numbers for any other machine.
-- **No modelled worlds**, no sound, no in-VR panel, no controller movement.
-- **Edges between worlds are not anti-aliased.** `&scale=2` helps at a cost.
-- **A ray can pass through the cut surface at most 16 times.** The largest
-  count seen in the tests was 6.
+- AR is untested on a real phone. It ran against a simulated phone, where the
+  colour of every sampled pixel and every change of world matched the
+  JavaScript reference.
+- In AR, things in the room do not hide the knot, as the phone does not tell
+  how far away they are. For the same reason a thing between the phone and the
+  knot gets the colour of what lies behind the knot.
+- In AR, a world can only lay its colour over the camera picture. A true colour
+  filter would need the camera picture itself.
+- Speed on real graphics hardware is unmeasured. Development used a software
+  renderer only. There, at 1280 x 720, a frame of the trefoil takes about 32 ms
+  seen from in front and about 61 ms from inside the knot. `bench.html` gives
+  the numbers for any other machine.
+- No modelled worlds, no sound, no in-VR panel, no controller movement.
+- Edges between worlds are not anti-aliased. `&scale=2` helps at a cost.
+- A ray can pass through the cut surface at most 16 times. The largest count
+  seen in the tests was 6.
 - Knots whose group is infinite cannot be shown.
 
 ## Files
 
 | File | Contents |
 |---|---|
-| `index.html`, `src/main.js` | Page, input, panel, WebXR session |
+| `index.html`, `src/main.js` | Page, input, panel, WebXR sessions (VR and AR) |
 | `src/knots.js` | Curves, sampling, tube mesh, tip of the cut surface |
 | `src/cone.js` | Crossings, faces, relations, intersection with the cut surface |
 | `src/group.js` | Coset enumeration |
 | `src/scene.js` | Puts curve, cone and group together |
 | `src/shaders.js`, `src/renderer.js` | Drawing |
 | `src/tiles.js` | What can show in which part of the screen |
+| `src/ar.js` | Where the knot stands in the room in AR |
 | `src/worlds.js` | World colours and names; sun and landmarks of each world |
 | `src/resolution.js` | Adapts the resolution to the frame rate |
 | `src/math.js` | Vectors and matrices |

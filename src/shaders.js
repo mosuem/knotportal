@@ -24,8 +24,10 @@ void main() {
 }
 `;
 
-// Builds the scene fragment shader. The "defines" switch on variants that
-// exist only for measuring (see bench.js):
+// Builds the scene fragment shader. The "defines" switch on variants:
+//   AR_TINT         augmented reality: no scenery; a world is a colour laid
+//                   over the camera picture
+// and these, which exist only for measuring (see bench.js):
 //   COUNT_WORK      output counts of the steps taken instead of the picture
 //   SKIP_SHADOWS    no shadows on the ground
 //   SKIP_LANDMARKS  do not look for landmarks
@@ -65,6 +67,9 @@ uniform vec3 uCenter;             // centre of the knot
 uniform float uPixelAngle;        // angular size of one pixel
 uniform int uShowCut;             // tint the cut surface
 uniform int uDebug;               // 1: output the world index instead of a picture
+#ifdef AR_TINT
+uniform float uTint;              // how strongly a world colours the camera picture, 0 to 1
+#endif
 
 out vec4 fragColor;
 
@@ -386,6 +391,26 @@ void main() {
     return;
   }
 
+#ifdef AR_TINT
+  // Augmented reality: the room is the scenery, and a world is the room seen
+  // through a colour. The first world is the room as it is. The display lays
+  // the colour over the camera picture; it expects the colour multiplied by
+  // its strength. How far away the room is at this pixel is not known, so it
+  // is taken to lie behind all passes through the cut surface.
+  int seen = uEyeWorld;
+  for (int i = 0; i < nHits; i++) {
+    seen = int(texelFetch(uTrans, ivec2(hitCode[i], seen), 0).r + 0.5);
+  }
+  float strength = seen == 0 ? 0.0 : uTint;
+  vec4 tinted = vec4(texelFetch(uWorld, ivec2(0, seen), 0).rgb * strength, strength);
+  if (uShowCut == 1) {
+    for (int i = nHits - 1; i >= 0; i--) {
+      tinted = mix(tinted, vec4(arcColor(hitCode[i] >> 1), 1.0), 0.28);
+    }
+  }
+  fragColor = tinted;
+  gl_FragDepth = 1.0;
+#else
   // Walk along the ray from world to world until something is hit. A piece
   // between two passes through the cut surface lies inside the sphere around
   // that surface, so it cannot reach a landmark if the sphere is clear of them.
@@ -427,6 +452,7 @@ void main() {
 
   fragColor = vec4(col, 1.0);
   gl_FragDepth = depth;
+#endif
 }
 `;
 }
