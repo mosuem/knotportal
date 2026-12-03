@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KnotPortal: where a frame goes</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; max-width: 980px; }
+  h1 { font-size: 20px; }
+  canvas { width: 480px; max-width: 100%; height: auto; display: block; border: 1px solid #ccc; }
+  pre { background: #f4f4f6; padding: 12px; overflow-x: auto; font: 12px/1.45 ui-monospace, monospace; }
+  .bar { display: flex; height: 22px; margin: 2px 0 10px; border-radius: 4px; overflow: hidden; }
+  .bar span { display: block; height: 100%; }
+  .legend span { display: inline-block; margin-right: 14px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; }
+  #status { color: #555; }
+</style>
+</head>
+<body>
+<h1>KnotPortal: where a frame goes</h1>
+<p>This page times the picture with parts of it switched off, and counts the steps the shader takes
+per pixel. It takes a few seconds. Send the text below when reporting how fast it runs.</p>
+<canvas id="view"></canvas>
+<p id="status">Starting ...</p>
+<div class="legend" id="legend"></div>
+<div id="bars"></div>
+<pre id="text"></pre>
+<script type="module">
+  import { runBench, resultsAsText } from './src/bench.js';
+  const colours = ['#5b6ee1', '#e1a05b', '#59b37a', '#d1596a', '#9a9aa6'];
+  const status = document.getElementById('status');
+  try {
+    const r = await runBench(document.getElementById('view'), (s) => { status.textContent = s; });
+    window.__bench = r;
+    document.getElementById('text').textContent = resultsAsText(r);
+    document.getElementById('legend').innerHTML =
+      r.parts.map((p, i) => `<span><i style="background:${colours[i]}"></i>${p}</span>`).join('');
+    const longest = Math.max(...r.views.map((v) => v.total));
+    const bars = document.getElementById('bars');
+    for (const v of r.views) {
+      const label = document.createElement('div');
+      label.textContent = `${v.view}: ${v.total.toFixed(1)} ms per frame`;
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      bar.style.width = `${(100 * v.total) / longest}%`;
+      r.parts.forEach((p, i) => {
+        const part = document.createElement('span');
+        part.style.background = colours[i];
+        part.style.width = `${(100 * Math.max(0, v.parts[p])) / v.total}%`;
+        part.title = `${p}: ${v.parts[p].toFixed(2)} ms`;
+        bar.appendChild(part);
+      });
+      bars.append(label, bar);
+    }
+  } catch (e) {
+    window.__bench = { error: String(e && e.stack || e) };
+    status.textContent = `Failed: ${e.message || e}`;
+  }
+</script>
+</body>
+</html>

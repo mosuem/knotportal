@@ -1,12 +1,14 @@
 // Logic tests. They run in the browser (open test.html); there is no build
 // step and no test runner to install.
 
-import { v3 } from './math.js';
+import { v3, m4 } from './math.js';
 import { enumerateCosets } from './group.js';
 import { buildScene, worldAfterMove, MAX_WORLDS } from './scene.js';
 import { MAX_CHUNKS } from './cone.js';
 import { ResolutionController } from './resolution.js';
-import { KNOTS, APEX_MODES } from './knots.js';
+import { KNOTS, APEX_MODES, KNOT_CENTER } from './knots.js';
+import { worldTexture, WORLD_TEXELS, NUM_LANDMARKS } from './worlds.js';
+import { TILES_X, TILES_Y, NUM_TILES, SHADOW_BIT, setView, chunkTiles, landmarkTiles } from './tiles.js';
 
 // Small deterministic random generator, so failures can be reproduced.
 function rng(seed) {
@@ -253,16 +255,13 @@ function testInfinite(id, index, apexMode) {
 // ------------------------------------------------- data for the shader
 
 // The same steps as main() in the scene shader, on the same packed data:
-// skip the cut surface if the ray misses the sphere around it, skip chunks
-// that the ray cannot meet, test the rest segment by segment.
-function crossPacked(cut, apex, e, dir, stats) {
+// look only at the chunks whose bit is set (bitsLow, bitsHigh: what the tile
+// of the pixel says), skip chunks that the ray cannot meet, test the rest
+// segment by segment.
+function crossPacked(cut, apex, e, dir, bitsLow, bitsHigh, stats) {
   const d = v3.normalize(dir);
   const hits = [];
-  const toBound = [cut.bound[0] - e[0], cut.bound[1] - e[1], cut.bound[2] - e[2]];
-  const along = v3.dot(toBound, d);
-  const dist2 = v3.dot(toBound, toBound);
-  const r2 = cut.bound[3] * cut.bound[3];
-  if (!(dist2 - along * along < r2 && (along > 0 || dist2 < r2))) return hits;
+  if ((bitsLow | bitsHigh) === 0) return hits;
   stats.raysNearCut++;
   const pe = v3.sub(apex, e);
   const plane = v3.cross(pe, d);
@@ -270,20 +269,21 @@ function crossPacked(cut, apex, e, dir, stats) {
   const across = v3.cross(d, plane);
   const apexAhead = v3.dot(pe, d);
   for (let c = 0; c < cut.numChunks; c++) {
+    if ((((c < 32 ? bitsLow : bitsHigh) >>> (c & 31)) & 1) === 0) continue;
+    stats.chunksTested++;
     const sphere = cut.chunkSpheres.subarray(c * 4, c * 4 + 4);
     if (Math.abs(v3.dot(sphere, plane)) > sphere[3] * planeLen) continue;
     const centre = [pe[0] + sphere[0], pe[1] + sphere[1], pe[2] + sphere[2]];
     if (v3.dot(centre, across) > sphere[3] * planeLen) continue;
     if (apexAhead < 0 && v3.dot(centre, d) < -sphere[3]) continue;
     stats.chunksExamined++;
-    const first = cut.chunkRanges[c * 2];
-    const count = cut.chunkRanges[c * 2 + 1];
+    const first = c * cut.chunkSize;
     let sPrev = 0;
     let prev = null;
-    for (let j = 0; j <= count; j++) {
+    for (let j = 0; j <= cut.chunkSize; j++) {
       const v = cut.verts.subarray((first + j) * 4, (first + j) * 4 + 4);
       const s = v3.dot(v, plane);
-      if (j > 0 && (sPrev > 0) !== (s > 0)) {
+      if (j > 0 && (sPrev > 0) !== (s > 0) && prev[3] >= 0) {
         const n = v3.cross(prev, v);
         const den = v3.dot(d, n);
         const t = v3.dot(pe, n) / den;
@@ -300,6 +300,30 @@ function crossPacked(cut, apex, e, dir, stats) {
   return hits;
 }
 
+// Does the ray from o along d pass through landmark i of the world whose
+// data starts at "row"? The same test as objInterval() in the shader, with
+// "some of it lies ahead" as the answer.
+function rayMeetsLandmark(data, row, i, o, d) {
+  const a = row + (2 + 2 * i) * 4;
+  const b = a + 4;
+  if (data[b + 3] >= 2) {
+    const oc = [o[0] - data[a], o[1] - data[a + 1], o[2] - data[a + 2]];
+    const half = v3.dot(oc, d);
+    const disc = half * half - (v3.dot(oc, oc) - data[b] * data[b]);
+    return disc >= 0 && -half + Math.sqrt(disc) > 0;
+  }
+  let t0 = -Infinity;
+  let t1 = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const dk = Math.abs(d[k]) < 1e-7 ? 1e-7 : d[k];
+    const ta = (data[a + k] - data[b + k] - o[k]) / dk;
+    const tb = (data[a + k] + data[b + k] - o[k]) / dk;
+    t0 = Math.max(t0, Math.min(ta, tb));
+    t1 = Math.min(t1, Math.max(ta, tb));
+  }
+  return t1 >= t0 && t1 > 0;
+}
+
 function testPacking(knot, apexMode) {
   const tag = `${knot.id}, tip ${apexMode}`;
   const scene = buildScene(knot, 2, MAX_WORLDS, apexMode);
@@ -308,50 +332,99 @@ function testPacking(knot, apexMode) {
 
   // Every segment is in exactly one chunk, every chunk's sphere holds its
   // vertices, and the sphere around the cut surface holds everything.
-  const covered = new Map();
+  let segments = 0;
   let problems = 0;
   for (let c = 0; c < cut.numChunks; c++) {
-    const first = cut.chunkRanges[c * 2];
-    const count = cut.chunkRanges[c * 2 + 1];
     const sphere = cut.chunkSpheres.subarray(c * 4, c * 4 + 4);
-    for (let j = 0; j <= count; j++) {
-      const v = cut.verts.subarray((first + j) * 4, (first + j) * 4 + 3);
-      if (v3.dist(v, sphere) > sphere[3]) problems++;
-      if (j < count) {
-        if (cut.verts[(first + j) * 4 + 3] < 0) problems++; // no segment starts at a repeated vertex
-        covered.set(first + j, (covered.get(first + j) || 0) + 1);
-      }
+    for (let j = 0; j <= cut.chunkSize; j++) {
+      const t = c * cut.chunkSize + j;
+      if (v3.dist(cut.verts.subarray(t * 4, t * 4 + 3), sphere) > sphere[3]) problems++;
+      if (j < cut.chunkSize && cut.verts[t * 4 + 3] >= 0) segments++; // a segment starts here
     }
   }
-  if (covered.size !== cone.numSeg || [...covered.values()].some((k) => k !== 1)) problems++;
+  if (segments !== cone.numSeg) problems++;
+  if (cut.numTexels !== cut.numChunks * cut.chunkSize + 1) problems++;
   for (let t = 0; t < cut.numTexels; t++) {
     const p = [0, 1, 2].map((k) => cut.verts[t * 4 + k] + cone.apex[k]);
     if (v3.dist(p, cut.bound) > cut.bound[3]) problems++;
   }
   if (v3.dist(cone.apex, cut.bound) > cut.bound[3]) problems++;
   check(`${tag}: data for the shader is complete`, problems === 0 && cut.numChunks <= MAX_CHUNKS,
-    `${cone.numSeg} segments in ${cut.numChunks} chunks of up to ${cut.chunkSize}`);
+    `${cone.numSeg} segments in ${cut.numChunks} chunks of ${cut.chunkSize}`);
 
-  // Skipping chunks must never lose a place where a ray meets the cut surface.
-  const rand = rng(777 + knot.id.length + apexMode.length);
-  const stats = { raysNearCut: 0, chunksExamined: 0 };
-  let differ = 0;
-  let hitsFound = 0;
-  const RAYS = 4000;
-  for (let i = 0; i < RAYS; i++) {
-    const e = [(rand() * 2 - 1) * 4, 2.1 + (rand() * 2 - 1) * 3, (rand() * 2 - 1) * 4];
-    // Aim at a point near the knot, so that most rays come close to the cut surface.
-    const target = [(rand() * 2 - 1) * 2, 2.1 + (rand() * 2 - 1) * 2, (rand() * 2 - 1) * 2 - 0.5];
-    const d = v3.sub(target, e);
-    const reference = cone.cross(e, d);
-    const packed = crossPacked(cut, cone.apex, e, d, stats);
-    hitsFound += reference.length;
-    if (reference.length !== packed.length || reference.some((h, k) => h.code !== packed[k].code)) differ++;
+  // Screen tiles. For made-up views, work out the tiles as the renderer
+  // does, then follow the rays of some pixels. Looking only at what the
+  // pixel's tile allows must lose nothing: no place where the ray passes
+  // through the cut surface, no landmark, no shadow.
+  const rand = rng([...tag].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 777));
+  const WIDTH = 640, HEIGHT = 360, VIEWS = 60, RAYS = 150;
+  const proj = m4.perspective((70 * Math.PI) / 180, WIDTH / HEIGHT, 0.05, 500);
+  const worlds = worldTexture(scene.numWorlds, KNOT_CENTER);
+  const chunkBits = new Uint32Array(NUM_TILES * 2);
+  const objectBits = new Uint16Array(NUM_TILES);
+  const stats = { raysNearCut: 0, chunksTested: 0, chunksExamined: 0 };
+  let differ = 0, passes = 0, rays = 0;
+  let landmarksSeen = 0, landmarksLost = 0, shadowsSeen = 0, shadowsLost = 0, objectBitsSet = 0;
+  for (let view = 0; view < VIEWS; view++) {
+    // A third of the eyes are right in the knot, the others up to 8 m away.
+    // Two thirds look towards the knot, the others anywhere.
+    const reach = view % 3 === 0 ? 1.3 : 8;
+    const eye = [(rand() * 2 - 1) * reach, view % 3 === 0 ? 2.1 + (rand() * 2 - 1) * 1.2 : 0.2 + rand() * 4.5,
+      (rand() * 2 - 1) * reach];
+    let yaw = rand() * 2 * Math.PI;
+    let pitch = (rand() * 2 - 1) * 1.3;
+    if (view % 3 !== 1) {
+      const to = v3.normalize(v3.sub([rand() - 0.5, 2.1 + rand() - 0.5, rand() - 1], eye));
+      yaw = Math.atan2(-to[0], -to[2]);
+      pitch = Math.asin(to[1]);
+    }
+    const viewProj = m4.multiply(proj, m4.viewFromYawPitch(eye, yaw, pitch));
+    const inverse = m4.invert(viewProj);
+    const world = Math.floor(rand() * scene.numWorlds);
+    const row = world * WORLD_TEXELS * 4;
+    const sun = [worlds.data[row + 4], worlds.data[row + 5], worlds.data[row + 6]];
+    setView(viewProj, [0, 0, WIDTH, HEIGHT]);
+    chunkBits.fill(0);
+    chunkTiles(cut, cone.apex, chunkBits, 2);
+    objectBits.fill(0);
+    landmarkTiles(worlds.data, world, eye, objectBits, 0, 1);
+    for (let t = 0; t < NUM_TILES; t++) {
+      for (let i = 0; i < 2 * SHADOW_BIT; i++) objectBitsSet += (objectBits[t] >> i) & 1;
+    }
+    for (let i = 0; i < RAYS; i++) {
+      const px = Math.floor(rand() * WIDTH), py = Math.floor(rand() * HEIGHT);
+      const tile = Math.floor(((py + 0.5) * TILES_Y) / HEIGHT) * TILES_X + Math.floor(((px + 0.5) * TILES_X) / WIDTH);
+      const ndc = [((px + 0.5) / WIDTH) * 2 - 1, ((py + 0.5) / HEIGHT) * 2 - 1, 1];
+      const d = v3.normalize(v3.sub(m4.transformPoint(inverse, ndc), eye));
+      rays++;
+
+      const reference = cone.cross(eye, d);
+      const packed = crossPacked(cut, cone.apex, eye, d, chunkBits[2 * tile], chunkBits[2 * tile + 1], stats);
+      passes += reference.length;
+      if (reference.length !== packed.length || reference.some((h, k) => h.code !== packed[k].code)) differ++;
+
+      // The ground point the ray reaches, if any, lifted as in the shader.
+      const ground = d[1] < 0 ? [eye[0] - (eye[1] / d[1]) * d[0], 1e-3, eye[2] - (eye[1] / d[1]) * d[2]] : null;
+      for (let k = 0; k < NUM_LANDMARKS; k++) {
+        if (rayMeetsLandmark(worlds.data, row, k, eye, d)) {
+          landmarksSeen++;
+          if (((objectBits[tile] >> k) & 1) === 0) landmarksLost++;
+        }
+        if (ground && rayMeetsLandmark(worlds.data, row, k, ground, sun)) {
+          shadowsSeen++;
+          if (((objectBits[tile] >> (SHADOW_BIT + k)) & 1) === 0) shadowsLost++;
+        }
+      }
+    }
   }
-  check(`${tag}: skipping chunks loses nothing`, differ <= 2 && hitsFound > 500,
-    `${differ} of ${RAYS} rays differ; ${hitsFound} passes through the cut surface; ` +
-    `${(stats.chunksExamined / Math.max(1, stats.raysNearCut)).toFixed(1)} of ${cut.numChunks} chunks ` +
-    `examined per ray near the cut surface`);
+  check(`${tag}: screen tiles and skipped chunks lose no pass through the cut surface`, differ <= 2 && passes > 500,
+    `${differ} of ${rays} rays differ; ${passes} passes through the cut surface; per ray near it ` +
+    `${(stats.chunksTested / Math.max(1, stats.raysNearCut)).toFixed(1)} of ${cut.numChunks} chunks are in its tile ` +
+    `and ${(stats.chunksExamined / Math.max(1, stats.raysNearCut)).toFixed(1)} are examined`);
+  check(`${tag}: screen tiles lose no landmark and no shadow`,
+    landmarksLost === 0 && shadowsLost === 0 && landmarksSeen > 20 && shadowsSeen > 20,
+    `${landmarksLost} of ${landmarksSeen} landmark sightings lost, ${shadowsLost} of ${shadowsSeen} shadows; ` +
+    `${((100 * objectBitsSet) / (VIEWS * NUM_TILES * 2 * NUM_LANDMARKS)).toFixed(1)}% of the bits are set`);
 }
 
 // ------------------------------------------------- resolution control

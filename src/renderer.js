@@ -2,9 +2,10 @@
 // as an ordinary mesh, depth-tested against what the first pass found.
 
 import { m4 } from './math.js';
-import { FULLSCREEN_VS, SCENE_FS, TUBE_VS, TUBE_FS } from './shaders.js';
+import { FULLSCREEN_VS, sceneFragmentShader, TUBE_VS, TUBE_FS } from './shaders.js';
 import { buildTube, KNOT_CENTER } from './knots.js';
 import { worldTexture, WORLD_TEXELS } from './worlds.js';
+import { TILES_X, TILES_Y, NUM_TILES, setView, chunkTiles, landmarkTiles } from './tiles.js';
 
 function compile(gl, type, source) {
   const shader = gl.createShader(type);
@@ -43,21 +44,30 @@ function dataTexture(gl, internalFormat, width, height, format, type, data) {
   return tex;
 }
 
+// Up to this many worlds, it is worked out in every frame for every world in
+// which screen tiles its landmarks can show; beyond it, only for the eye's world.
+const MAX_TILED_WORLDS = 64;
+
 export class Renderer {
-  constructor(gl) {
+  // defines: shader variants used only for measuring, see shaders.js.
+  constructor(gl, defines = []) {
     this.gl = gl;
     this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    this.sceneProgram = link(gl, FULLSCREEN_VS, SCENE_FS, [
-      'uVerts', 'uTrans', 'uWorld', 'uChunkSphere', 'uChunkRange', 'uNumChunks', 'uCutBound',
+    this.counting = defines.includes('COUNT_WORK');
+    this.sceneProgram = link(gl, FULLSCREEN_VS, sceneFragmentShader(defines), [
+      'uVerts', 'uTrans', 'uWorld', 'uTiles', 'uWorldTiles', 'uTilesForAll', 'uChunkSphere', 'uChunkSize',
       'uCutClear', 'uApex', 'uEye', 'uEyeWorld', 'uInvViewProj', 'uViewProj', 'uViewport',
-      'uCenter', 'uPixelAngle', 'uShowCut', 'uDebug',
+      'uCenter', 'uPixelAngle', 'uShowCut', 'uDebug', 'uCounter',
     ]);
     this.tubeProgram = link(gl, TUBE_VS, TUBE_FS, ['uViewProj', 'uEye']);
     this.emptyVao = gl.createVertexArray();
     this.tubeVao = gl.createVertexArray();
     this.tubeBuffers = { pos: gl.createBuffer(), normal: gl.createBuffer(), index: gl.createBuffer() };
     this.tubeIndexCount = 0;
-    this.textures = { verts: null, trans: null, world: null };
+    this.textures = { verts: null, trans: null, world: null, tiles: null, worldTiles: null };
+    // Per screen tile, four words: two of bits for the chunks of the cut
+    // surface, one for the landmarks and shadows of the eye's world, one unused.
+    this.tileData = new Uint32Array(NUM_TILES * 4);
     this.scene = null;
   }
 
@@ -73,14 +83,21 @@ export class Renderer {
       new Float32Array(scene.table));
     this.textures.world = dataTexture(gl, gl.RGBA32F, WORLD_TEXELS, scene.numWorlds, gl.RGBA, gl.FLOAT,
       worlds.data);
+    this.cut = cut;
+    this.worldData = worlds.data;
+    this.tilesForAll = scene.numWorlds <= MAX_TILED_WORLDS;
+    this.worldTileRows = this.tilesForAll ? scene.numWorlds : 1;
+    this.worldTileData = new Uint16Array(this.worldTileRows * NUM_TILES);
+    this.textures.tiles = dataTexture(gl, gl.RGBA32UI, TILES_X, TILES_Y, gl.RGBA_INTEGER, gl.UNSIGNED_INT,
+      this.tileData);
+    this.textures.worldTiles = dataTexture(gl, gl.R16UI, NUM_TILES, this.worldTileRows, gl.RED_INTEGER,
+      gl.UNSIGNED_SHORT, this.worldTileData);
 
     // Values that stay the same until the next knot is loaded.
     const sp = this.sceneProgram;
     gl.useProgram(sp.program);
     gl.uniform4fv(sp.uniforms.uChunkSphere, cut.chunkSpheres);
-    gl.uniform2iv(sp.uniforms.uChunkRange, cut.chunkRanges);
-    gl.uniform1i(sp.uniforms.uNumChunks, cut.numChunks);
-    gl.uniform4fv(sp.uniforms.uCutBound, cut.bound);
+    gl.uniform1i(sp.uniforms.uChunkSize, cut.chunkSize);
     // Landmarks stand around the vertical axis through the knot's centre. If
     // the sphere around the cut surface stays nearer to that axis than any
     // landmark, a ray cannot meet a landmark while it is between two passes
@@ -107,10 +124,29 @@ export class Renderer {
     this.scene = scene;
   }
 
+  // Works out what can show in which screen tile of this view (see tiles.js).
+  fillTiles(viewProj, viewport, eye, eyeWorld) {
+    const tiles = this.tileData;
+    const worldTiles = this.worldTileData;
+    setView(viewProj, viewport);
+    tiles.fill(0);
+    chunkTiles(this.cut, this.scene.apex, tiles, 4);
+    worldTiles.fill(0);
+    let eyeRow = 0;
+    if (this.tilesForAll) {
+      for (let w = 0; w < this.worldTileRows; w++) landmarkTiles(this.worldData, w, eye, worldTiles, w * NUM_TILES, 1);
+      eyeRow = eyeWorld * NUM_TILES;
+    } else {
+      landmarkTiles(this.worldData, eyeWorld, eye, worldTiles, 0, 1);
+    }
+    for (let t = 0; t < NUM_TILES; t++) tiles[4 * t + 2] = worldTiles[eyeRow + t];
+  }
+
   // Draws one view into the currently bound framebuffer.
   //   viewport: [x, y, width, height] in pixels
   //   view, proj: 4x4 matrices; eye: position of the eye; eyeWorld: its world
-  draw({ viewport, view, proj, eye, eyeWorld, showCut = false, debug = false }) {
+  //   counter: with the COUNT_WORK variant, which count to draw
+  draw({ viewport, view, proj, eye, eyeWorld, showCut = false, debug = false, counter = 0 }) {
     const gl = this.gl;
     const scene = this.scene;
     if (!scene) return;
@@ -128,9 +164,22 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.textures.trans);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.textures.world);
+    this.fillTiles(viewProj, viewport, eye, eyeWorld);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.textures.tiles);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TILES_X, TILES_Y, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.tileData);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, this.textures.worldTiles);
+    if (this.tilesForAll) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NUM_TILES, this.worldTileRows, gl.RED_INTEGER, gl.UNSIGNED_SHORT,
+        this.worldTileData);
+    }
     gl.uniform1i(sp.uniforms.uVerts, 0);
     gl.uniform1i(sp.uniforms.uTrans, 1);
     gl.uniform1i(sp.uniforms.uWorld, 2);
+    gl.uniform1i(sp.uniforms.uTiles, 3);
+    gl.uniform1i(sp.uniforms.uWorldTiles, 4);
+    gl.uniform1i(sp.uniforms.uTilesForAll, this.tilesForAll ? 1 : 0);
     gl.uniform3fv(sp.uniforms.uEye, eye);
     gl.uniform1i(sp.uniforms.uEyeWorld, eyeWorld);
     gl.uniformMatrix4fv(sp.uniforms.uInvViewProj, false, invViewProj);
@@ -140,13 +189,14 @@ export class Renderer {
     gl.uniform1f(sp.uniforms.uPixelAngle, 2 / (proj[5] * viewport[3]));
     gl.uniform1i(sp.uniforms.uShowCut, showCut ? 1 : 0);
     gl.uniform1i(sp.uniforms.uDebug, debug ? 1 : 0);
+    if (this.counting) gl.uniform1i(sp.uniforms.uCounter, counter);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.ALWAYS);
     gl.depthMask(true);
     gl.disable(gl.CULL_FACE);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    if (debug) return;
+    if (debug || this.counting) return;
 
     // The knot. It is the same curve in every world, so it is never hidden
     // by a change of world, only by scenery in front of it.

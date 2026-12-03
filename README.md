@@ -47,7 +47,7 @@ the browser's settings; software drawing is many times slower.
 | `Q` / `E` | Turn |
 | `T` / `R` | Next / previous knot |
 | `N` | Times around: 2, 3, … |
-| `1`–`9` | Jump to that world |
+| `1` to `9` | Jump to that world |
 | `B` | Back to the start |
 | `C` | Show the cut surface |
 | `P` | Switch world changes off or on |
@@ -129,16 +129,27 @@ gives the colour (`shaders.js`). The knot itself is drawn as a tube afterwards.
 **Keeping it fast.** All of this runs in one fragment shader, once per pixel,
 so the work per pixel has to be small:
 
-- A ray that misses a sphere around the whole cut surface skips the cut
-  surface altogether. That is most of the picture.
-- The curve is stored in chunks of a few segments, each with a sphere around
+- The picture is divided into 32 x 24 tiles. Once per frame, JavaScript works
+  out for every tile which parts of the scene can show in it at all: which
+  pieces of the cut surface, and for every world which landmarks and which
+  shadows (`tiles.js`). A pixel looks up its tile and examines only those. For
+  most pixels that is nothing. This also works for the landmarks of worlds
+  seen through the knot, as all worlds lie along the same straight eye rays.
+- The curve is stored in chunks of 2 to 4 segments, each with a sphere around
   it. A chunk is skipped when its sphere shows that the ray cannot meet the
-  surface over it. Of 18 to 31 chunks, 1 to 3 are examined on average.
+  surface over it. Of up to 62 chunks, 3 to 5 are in the tile of a pixel that
+  looks at the knot, and 2 to 4 of those are examined.
 - The sun and landmarks of every world are worked out once in JavaScript
-  (`worlds.js`) and read from a texture. A landmark is only examined when the
-  ray comes near it.
+  (`worlds.js`) and read from a texture.
 - If frames still come slowly, the resolution goes down in steps, to 41% at
   the lowest, and comes back up when there is time to spare (`resolution.js`).
+
+**Measuring.** `bench.html` measures where the time of a frame goes. A profile
+of the JavaScript says little here, as it takes well under 1 ms per frame and
+the rest is the shader. So the page times the shader with parts switched off one
+after another (shadows, landmarks, ground pattern, cut surface), and counts the
+steps the shader takes per pixel. The counts do not depend on the machine. The
+result is shown as text, to copy and compare.
 
 **Watertight test.** One number per vertex of the curve says on which side of
 the line from the tip to that vertex the ray passes. Neighbouring triangles of
@@ -160,7 +171,7 @@ are relative to the cut and to the starting position.
 
 ## Tests
 
-`test.html` runs 258 checks in the browser:
+`test.html` runs 272 checks in the browser:
 
 - coset enumeration on groups of known order;
 - the number of worlds for every knot and rule against known values
@@ -171,8 +182,10 @@ are relative to the cut and to the starting position.
 - loops around the lines where two sheets of the cone meet never change it;
 - a loop around a strand has order exactly `n`;
 - cases that must be reported as having too many worlds;
-- the data handed to the shader is complete, and skipping chunks loses no place
-  where a ray meets the cut surface (the shader's steps, repeated in JavaScript);
+- the data handed to the shader is complete;
+- looking only at what the tile of a pixel allows, and skipping chunks, loses
+  nothing: no place where a ray meets the cut surface, no landmark, no shadow
+  (the shader's steps, repeated in JavaScript for made-up views);
 - the resolution control on made-up machines: fast, medium, very slow, a
   display capped at 30 frames per second, a 120 Hz display.
 
@@ -185,8 +198,9 @@ computation in JavaScript.
 - **VR is untested.** The WebXR code path is written (room-scale, one world per
   eye) but has not been run on a headset.
 - **Speed on real graphics hardware is unmeasured.** Development used a
-  software renderer only. There, at 1440 x 813, a frame of the trefoil takes
-  about 75 ms seen from in front and about 195 ms from inside the knot.
+  software renderer only. There, at 1280 x 720, a frame of the trefoil takes
+  about 32 ms seen from in front and about 61 ms from inside the knot.
+  `bench.html` gives the numbers for any other machine.
 - **No modelled worlds**, no sound, no in-VR panel, no controller movement.
 - **Edges between worlds are not anti-aliased.** `&scale=2` helps at a cost.
 - **A ray can pass through the cut surface at most 16 times.** The largest
@@ -203,8 +217,10 @@ computation in JavaScript.
 | `src/group.js` | Coset enumeration |
 | `src/scene.js` | Puts curve, cone and group together |
 | `src/shaders.js`, `src/renderer.js` | Drawing |
+| `src/tiles.js` | What can show in which part of the screen |
 | `src/worlds.js` | World colours and names; sun and landmarks of each world |
 | `src/resolution.js` | Adapts the resolution to the frame rate |
 | `src/math.js` | Vectors and matrices |
 | `test.html`, `src/tests.js` | Tests |
+| `bench.html`, `src/bench.js` | Measures where the time of a frame goes |
 | `serve.py` | Local web server |

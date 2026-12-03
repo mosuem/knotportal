@@ -7,14 +7,15 @@
 // something gives the colour. The world is therefore decided per pixel and
 // per depth, and the cost does not depend on the number of worlds.
 //
-// Most of a picture does not look through the knot at all. Three tests keep
-// the work per pixel small:
-//   1. a ray that misses a sphere around the whole cut surface skips it;
-//   2. the cut surface is tested in chunks, and a chunk is skipped when a
-//      sphere around it shows that the ray cannot meet it;
-//   3. a landmark is only examined when the ray comes near it.
+// Most of a picture does not look through the knot at all, and most of it
+// shows no landmark. The picture is divided into tiles, and for every tile
+// it is worked out beforehand (see tiles.js) which chunks of the cut surface,
+// which landmarks and which shadows can show in it. A pixel examines only
+// those. A chunk is also skipped when a sphere around it shows that the ray
+// cannot meet it.
 
 import { MAX_CHUNKS } from './cone.js';
+import { TILES_X, TILES_Y, SHADOW_BIT } from './tiles.js';
 
 export const FULLSCREEN_VS = `#version 300 es
 void main() {
@@ -23,11 +24,22 @@ void main() {
 }
 `;
 
-export const SCENE_FS = `#version 300 es
+// Builds the scene fragment shader. The "defines" switch on variants that
+// exist only for measuring (see bench.js):
+//   COUNT_WORK      output counts of the steps taken instead of the picture
+//   SKIP_SHADOWS    no shadows on the ground
+//   SKIP_LANDMARKS  do not look for landmarks
+//   PLAIN_GROUND    no pattern on the ground
+//   SKIP_CUT        do not test the cut surface
+export function sceneFragmentShader(defines = []) {
+  return `#version 300 es
 precision highp float;
 precision highp int;
+${defines.map((d) => `#define ${d}`).join('\n')}
 
 const int MAX_CHUNKS = ${MAX_CHUNKS};
+const ivec2 TILES = ivec2(${TILES_X}, ${TILES_Y});
+const int SHADOW_BIT = ${SHADOW_BIT};
 const int KMAX = 16;   // most times a ray may pass through the cut surface
 const int NOBJ = 7;    // landmarks per world
 const float PI = 3.14159265358979;
@@ -36,11 +48,13 @@ const float FOG = 0.016;
 uniform highp sampler2D uVerts;   // curve vertices relative to the apex; w = arc of the segment starting there
 uniform highp sampler2D uTrans;   // world table: x = face code, y = world
 uniform highp sampler2D uWorld;   // one row per world: colour, sun, landmarks (see worlds.js)
+uniform highp usampler2D uTiles;  // per screen tile: rg = the chunks that can show in it, one bit each;
+                                  // b = the landmarks and shadows of the eye's world that can
+uniform highp usampler2D uWorldTiles; // per world (row) and tile (column): its landmarks and shadows that can show
+uniform int uTilesForAll;         // 1: uWorldTiles is filled in; 0: it is not, as there are too many worlds
 uniform vec4 uChunkSphere[MAX_CHUNKS]; // sphere around each chunk of the curve, relative to the apex
-uniform ivec2 uChunkRange[MAX_CHUNKS]; // first texel and number of segments of each chunk
-uniform int uNumChunks;
-uniform vec4 uCutBound;           // sphere around the whole cut surface
-uniform int uCutClear;            // 1: no landmark of any world reaches into that sphere
+uniform int uChunkSize;           // chunk c: the segments starting at texels c * uChunkSize .. (c + 1) * uChunkSize - 1
+uniform int uCutClear;            // 1: no landmark of any world reaches into the sphere around the cut surface
 uniform vec3 uApex;
 uniform vec3 uEye;
 uniform int uEyeWorld;
@@ -53,6 +67,21 @@ uniform int uShowCut;             // tint the cut surface
 uniform int uDebug;               // 1: output the world index instead of a picture
 
 out vec4 fragColor;
+
+#ifdef COUNT_WORK
+uniform int uCounter;      // which of the counts below to output
+int nChunkTests = 0;       // chunks of the cut surface tested against their sphere
+int nVertices = 0;         // vertices of the curve read
+int nLandmarkNear = 0;     // landmarks tested against the sphere around them
+int nLandmarkExact = 0;    // landmarks intersected exactly
+int nShadowNear = 0;       // the same two, for shadows
+int nShadowExact = 0;
+int nPieces = 0;           // pieces of the ray followed through a world
+int nTiles = 0;            // tiles looked up
+#define COUNT(x) x++
+#else
+#define COUNT(x)
+#endif
 
 // ---------------------------------------------------------------- worlds
 
@@ -67,6 +96,28 @@ vec3 skyColor(int w, vec3 rd) {
   float sd = max(dot(rd, sun), 0.0);
   c += vec3(1.0, 0.96, 0.88) * (pow(sd, 700.0) * 1.6 + pow(sd, 14.0) * 0.10);
   return c;
+}
+
+// ---------------------------------------------------------------- tiles
+
+ivec2 tile;        // the screen tile of this pixel
+uint eyeObjects;   // the landmarks and shadows of the eye's world that can show in it
+
+// Removes the lowest set bit from "bits" and returns its position.
+int takeBit(inout uint bits) {
+  uint low = bits & (~bits + 1u);
+  bits ^= low;
+  return int(log2(float(low)) + 0.5);
+}
+
+// The landmarks (bit i) and shadows (bit SHADOW_BIT + i) of world w that can
+// show in this pixel's tile. All worlds lie along the same straight rays, so
+// this holds for every piece of the ray.
+uint objectsOf(int w) {
+  if (w == uEyeWorld) return eyeObjects;
+  if (uTilesForAll == 0) return 0xFFFFu;
+  COUNT(nTiles);
+  return texelFetch(uWorldTiles, ivec2(tile.y * TILES.x + tile.x, w), 0).r;
 }
 
 // Can the piece tmin..tmax of the ray come within the sphere?
@@ -108,11 +159,15 @@ bool objInterval(bool boulder, vec3 c, vec3 h, vec3 ro, vec3 rd,
   return true;
 }
 
-float sunShadow(int w, vec3 p, vec3 s) {
-  for (int i = 0; i < NOBJ; i++) {
+// "casters": one bit for each landmark whose shadow can show in this pixel.
+float sunShadow(int w, vec3 p, vec3 s, uint casters) {
+  while (casters != 0u) {
+    int i = takeBit(casters);
     vec4 around = texelFetch(uWorld, ivec2(2 + 2 * i, w), 0);
+    COUNT(nShadowNear);
     if (!mayHit(around, p, s, 0.0, 1.0e20)) continue;
     vec4 shape = texelFetch(uWorld, ivec2(3 + 2 * i, w), 0);
+    COUNT(nShadowExact);
     float t0; float t1; vec3 n;
     if (objInterval(shape.w >= 2.0, around.xyz, shape.xyz, p, s, t0, t1, n) && t1 > 0.0) return 0.5;
   }
@@ -176,6 +231,7 @@ vec3 groundColor(int w, vec3 b, vec3 p, float t, vec3 rd) {
 // "landmarks" false only the ground is looked for.
 bool traceWorld(int w, vec3 ro, vec3 rd, float tmin, float tmax, bool landmarks,
                 out vec3 col, out float thit) {
+  COUNT(nPieces);
   float best = tmax;
   int what = -1; // 0 ground, 1 landmark, 2 landmark cut open by the cut surface
   float stone = 0.0;
@@ -184,11 +240,20 @@ bool traceWorld(int w, vec3 ro, vec3 rd, float tmin, float tmax, bool landmarks,
     float tg = -ro.y / rd.y;
     if (tg > tmin && tg < best) { best = tg; what = 0; }
   }
+  uint objects = 0u;
+  bool haveObjects = false;
+#ifndef SKIP_LANDMARKS
   if (landmarks) {
-    for (int i = 0; i < NOBJ; i++) {
+    objects = objectsOf(w);
+    haveObjects = true;
+    uint shown = objects & ((1u << NOBJ) - 1u);
+    while (shown != 0u) {
+      int i = takeBit(shown);
       vec4 around = texelFetch(uWorld, ivec2(2 + 2 * i, w), 0);
+      COUNT(nLandmarkNear);
       if (!mayHit(around, ro, rd, tmin, best)) continue;
       vec4 shape = texelFetch(uWorld, ivec2(3 + 2 * i, w), 0);
+      COUNT(nLandmarkExact);
       bool boulder = shape.w >= 2.0;
       float t0; float t1; vec3 nn;
       if (!objInterval(boulder, around.xyz, shape.xyz, ro, rd, t0, t1, nn)) continue;
@@ -200,6 +265,7 @@ bool traceWorld(int w, vec3 ro, vec3 rd, float tmin, float tmax, bool landmarks,
       }
     }
   }
+#endif
   if (what < 0) return false;
   vec3 b = texelFetch(uWorld, ivec2(0, w), 0).rgb;
   vec3 s = texelFetch(uWorld, ivec2(1, w), 0).xyz;
@@ -207,8 +273,15 @@ bool traceWorld(int w, vec3 ro, vec3 rd, float tmin, float tmax, bool landmarks,
   vec3 alb;
   float sh = 1.0;
   if (what == 0) {
+#ifdef PLAIN_GROUND
+    alb = b * 0.7;
+#else
     alb = groundColor(w, b, p, best, rd);
-    sh = sunShadow(w, p + vec3(0.0, 1e-3, 0.0), s);
+#endif
+#ifndef SKIP_SHADOWS
+    if (!haveObjects) objects = objectsOf(w);
+    sh = sunShadow(w, p + vec3(0.0, 1e-3, 0.0), s, (objects >> SHADOW_BIT) & ((1u << NOBJ) - 1u));
+#endif
   } else {
     alb = mix(b * 0.70, vec3(0.93, 0.91, 0.86), stone);
     if (what == 2) alb *= 0.5;
@@ -232,15 +305,21 @@ void main() {
   vec3 ro = uEye;
   vec3 rd = normalize(pf.xyz / pf.w - uEye);
 
+  // What can show in this pixel's tile?
+  tile = clamp(ivec2((gl_FragCoord.xy - uViewport.xy) * vec2(TILES) / uViewport.zw), ivec2(0), TILES - 1);
+  uvec4 inTile = texelFetch(uTiles, tile, 0);
+  eyeObjects = inTile.b;
+  COUNT(nTiles);
+
   // Where does the ray pass through the cut surface?
   float hitT[KMAX];
   int hitCode[KMAX];
   int nHits = 0;
-  vec3 toBound = uCutBound.xyz - uEye;
-  float along = dot(toBound, rd);
-  float dist2 = dot(toBound, toBound);
-  float r2 = uCutBound.w * uCutBound.w;
-  if (dist2 - along * along < r2 && (along > 0.0 || dist2 < r2)) {
+  bool nearCut = (inTile.r | inTile.g) != 0u;
+#ifdef SKIP_CUT
+  nearCut = false;
+#endif
+  if (nearCut) {
     vec3 pe = uApex - uEye;
     // For a vertex v (relative to the apex), dot(v, plane) says on which side
     // of the plane through the ray and the apex it lies. The triangle over a
@@ -255,37 +334,44 @@ void main() {
     // side of the ray from the apex, and not if both ends lie behind the eye.
     vec3 across = cross(rd, plane);   // from the ray towards the apex; as long as "plane"
     float apexAhead = dot(pe, rd);
-    for (int c = 0; c < uNumChunks; c++) {
-      vec4 sphere = uChunkSphere[c];
-      if (abs(dot(sphere.xyz, plane)) > sphere.w * planeLen) continue;
-      vec3 centre = pe + sphere.xyz;
-      if (dot(centre, across) > sphere.w * planeLen) continue;
-      if (apexAhead < 0.0 && dot(centre, rd) < -sphere.w) continue;
-      ivec2 range = uChunkRange[c];
-      float sPrev = 0.0;
-      vec4 prev = vec4(0.0);
-      for (int j = 0; j <= range.y; j++) {
-        vec4 v = texelFetch(uVerts, ivec2(range.x + j, 0), 0);
-        float s = dot(v.xyz, plane);
-        if (j > 0 && (sPrev > 0.0) != (s > 0.0)) {
-          vec3 n = cross(prev.xyz, v.xyz);
-          float den = dot(rd, n);
-          float t = dot(pe, n) / den;
-          float sum = (s - sPrev) / den;   // position of the hit across the triangle
-          if (den != 0.0 && t > 0.0 && sum > 0.0 && sum <= 1.0 && nHits < KMAX) {
-            int k = nHits;
-            while (k > 0 && hitT[k - 1] > t) {
-              hitT[k] = hitT[k - 1];
-              hitCode[k] = hitCode[k - 1];
-              k--;
+    for (int word = 0; word < 2; word++) {
+      uint chunks = word == 0 ? inTile.r : inTile.g;
+      while (chunks != 0u) {
+        int c = 32 * word + takeBit(chunks);
+        vec4 sphere = uChunkSphere[c];
+        COUNT(nChunkTests);
+        if (abs(dot(sphere.xyz, plane)) > sphere.w * planeLen) continue;
+        vec3 centre = pe + sphere.xyz;
+        if (dot(centre, across) > sphere.w * planeLen) continue;
+        if (apexAhead < 0.0 && dot(centre, rd) < -sphere.w) continue;
+        int first = c * uChunkSize;
+        float sPrev = 0.0;
+        vec4 prev = vec4(0.0);
+        for (int j = 0; j <= uChunkSize; j++) {
+          vec4 v = texelFetch(uVerts, ivec2(first + j, 0), 0);
+          COUNT(nVertices);
+          float s = dot(v.xyz, plane);
+          // No segment starts at the repeated vertex that closes a component (w < 0).
+          if (j > 0 && (sPrev > 0.0) != (s > 0.0) && prev.w >= 0.0) {
+            vec3 n = cross(prev.xyz, v.xyz);
+            float den = dot(rd, n);
+            float t = dot(pe, n) / den;
+            float sum = (s - sPrev) / den;   // position of the hit across the triangle
+            if (den != 0.0 && t > 0.0 && sum > 0.0 && sum <= 1.0 && nHits < KMAX) {
+              int k = nHits;
+              while (k > 0 && hitT[k - 1] > t) {
+                hitT[k] = hitT[k - 1];
+                hitCode[k] = hitCode[k - 1];
+                k--;
+              }
+              hitT[k] = t;
+              hitCode[k] = 2 * int(prev.w + 0.5) + (den > 0.0 ? 0 : 1);
+              nHits++;
             }
-            hitT[k] = t;
-            hitCode[k] = 2 * int(prev.w + 0.5) + (den > 0.0 ? 0 : 1);
-            nHits++;
           }
+          sPrev = s;
+          prev = v;
         }
-        sPrev = s;
-        prev = v;
       }
     }
   }
@@ -332,10 +418,18 @@ void main() {
     }
   }
 
+#ifdef COUNT_WORK
+  int counts[8] = int[8](nChunkTests, nVertices, nLandmarkNear, nLandmarkExact, nShadowNear, nShadowExact, nPieces, nTiles);
+  fragColor = vec4(float(min(counts[uCounter], 255)) / 255.0, float(nHits) / 255.0, nearCut ? 1.0 : 0.0, 1.0);
+  gl_FragDepth = 0.5;
+  return;
+#endif
+
   fragColor = vec4(col, 1.0);
   gl_FragDepth = depth;
 }
 `;
+}
 
 export const TUBE_VS = `#version 300 es
 layout(location = 0) in vec3 aPos;

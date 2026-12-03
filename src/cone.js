@@ -166,7 +166,8 @@ export function buildCone(components, apex) {
   });
 }
 
-// Most chunks the shader can take (the size of its uniform arrays).
+// Most chunks the shader can take: it gets one bit per chunk and screen tile
+// (see tiles.js), and a uniform array with a sphere per chunk.
 export const MAX_CHUNKS = 64;
 
 // Sphere around "count" texels of "verts" starting at "first", and around the
@@ -281,14 +282,16 @@ export class Cone {
   //   relative to the apex; w is the arc of the segment that starts at this
   //   texel, or -1 for the repeated vertex, where no segment starts.
   //
-  // chunks: short runs of consecutive segments, each with a sphere around its
-  //   vertices (again relative to the apex). A ray can only hit the triangle
-  //   over a segment if the segment's two ends lie on different sides of the
-  //   plane through the ray and the apex. If the sphere of a chunk lies wholly
-  //   on one side of that plane, the shader skips the chunk.
+  // chunks: chunk c stands for the segments that start at the texels
+  //   c * chunkSize .. (c + 1) * chunkSize - 1. The texels are padded at the
+  //   end with repeats of the last vertex, so that every chunk is complete.
+  //   Each chunk has a sphere around its vertices (again relative to the
+  //   apex). A ray can only hit the triangle over a segment if the segment's
+  //   two ends lie on different sides of the plane through the ray and the
+  //   apex. If the sphere of a chunk lies wholly on one side of that plane,
+  //   the shader skips the chunk.
   //
   // bound: a sphere around the whole cut surface (absolute position, radius).
-  //   A ray that misses it cannot pass through the cut surface at all.
   packForShader() {
     const n = this.numSeg;
     const runs = []; // [first segment, number of segments] of each component
@@ -296,12 +299,15 @@ export class Cone {
       if (this.segFirst[s]) start = s;
       if (this.segLast[s]) runs.push([start, s - start + 1]);
     }
-    const numTexels = n + runs.length;
+    // Small chunks: the screen tiles already leave only a few chunks to look
+    // at, so it pays to keep the number of vertices read per chunk low.
+    const used = n + runs.length;
+    const chunkSize = Math.max(2, Math.ceil((used - 1) / MAX_CHUNKS));
+    const numChunks = Math.ceil((used - 1) / chunkSize);
+    const numTexels = numChunks * chunkSize + 1;
     const verts = new Float32Array(numTexels * 4);
-    const base = [];
     let t = 0;
     for (const [start, m] of runs) {
-      base.push(t);
       for (let k = 0; k <= m; k++, t++) {
         const s = start + (k % m);
         verts[t * 4] = this.ax[s];
@@ -310,26 +316,12 @@ export class Cone {
         verts[t * 4 + 3] = k < m ? this.segArc[s] : -1;
       }
     }
+    for (; t < numTexels; t++) verts.copyWithin(t * 4, (used - 1) * 4, used * 4);
 
-    // Chunk length: about sqrt(n / 4) balances the number of chunks against
-    // the segments tested in the few chunks that are not skipped.
-    const chunkCount = (size) => runs.reduce((sum, [, m]) => sum + Math.ceil(m / size), 0);
-    let size = Math.max(4, Math.min(16, Math.round(Math.sqrt(n / 4))));
-    while (chunkCount(size) > MAX_CHUNKS) size++;
-    const numChunks = chunkCount(size);
     const chunkSpheres = new Float32Array(MAX_CHUNKS * 4);
-    const chunkRanges = new Int32Array(MAX_CHUNKS * 2);
-    let c = 0;
-    runs.forEach(([, m], r) => {
-      for (let k0 = 0; k0 < m; k0 += size, c++) {
-        const len = Math.min(size, m - k0);
-        const first = base[r] + k0;
-        const sphere = boundingSphere(verts, first, len + 1, false);
-        chunkSpheres.set(sphere, c * 4);
-        chunkRanges[c * 2] = first;
-        chunkRanges[c * 2 + 1] = len;
-      }
-    });
+    for (let c = 0; c < numChunks; c++) {
+      chunkSpheres.set(boundingSphere(verts, c * chunkSize, chunkSize + 1, false), c * 4);
+    }
 
     // The whole cut surface lies between the apex (the origin here) and the
     // curve, so a sphere around the apex and all vertices contains it.
@@ -337,6 +329,6 @@ export class Cone {
     const bound = new Float32Array([
       whole[0] + this.apex[0], whole[1] + this.apex[1], whole[2] + this.apex[2], whole[3],
     ]);
-    return { verts, numTexels, chunkSpheres, chunkRanges, numChunks, chunkSize: size, bound };
+    return { verts, numTexels, chunkSpheres, numChunks, chunkSize, bound };
   }
 }
